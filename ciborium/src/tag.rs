@@ -122,6 +122,97 @@ impl<V: Serialize, const TAG: u64> Serialize for RequireExact<V, TAG> {
     }
 }
 
+/// Helpers for CBOR date/time tags.
+pub mod datetime {
+    /// Epoch-based date/time, encoded as a CBOR tag 1 wrapping the number of
+    /// seconds since `1970-01-01T00:00:00Z` (RFC 8949 §3.4.2).
+    ///
+    /// Use with `#[serde(with = "ciborium::tag::datetime::epoch")]` on a
+    /// `chrono::DateTime<Utc>` field. Sub-second precision is preserved by
+    /// encoding the value as a float; integer-encoded timestamps are also
+    /// accepted when decoding.
+    ///
+    /// ```
+    /// # use chrono::{DateTime, Utc};
+    /// # use serde::{Deserialize, Serialize};
+    /// #[derive(Serialize, Deserialize)]
+    /// struct Event {
+    ///     #[serde(with = "ciborium::tag::datetime::epoch")]
+    ///     at: DateTime<Utc>,
+    /// }
+    /// ```
+    #[cfg(feature = "chrono")]
+    pub mod epoch {
+        use chrono::{DateTime, Utc};
+        use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+
+        use super::super::RequireExact;
+
+        const TAG: u64 = 1;
+
+        /// Serialize a `DateTime<Utc>` as a tag 1 float of epoch seconds.
+        pub fn serialize<S: Serializer>(
+            dt: &DateTime<Utc>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            let seconds = match dt.timestamp_nanos_opt() {
+                Some(nanos) => nanos as f64 / 1e9,
+                None => dt.timestamp() as f64,
+            };
+            RequireExact::<f64, TAG>(seconds).serialize(serializer)
+        }
+
+        /// Deserialize a tag 1 epoch timestamp (integer or float) into a `DateTime<Utc>`.
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<DateTime<Utc>, D::Error> {
+            let RequireExact::<Seconds, TAG>(Seconds(seconds)) =
+                RequireExact::deserialize(deserializer)?;
+            let nanos = (seconds * 1e9) as i64;
+            Ok(DateTime::<Utc>::from_timestamp_nanos(nanos))
+        }
+
+        /// Inner value of a tag 1 timestamp, accepting both integer and float encodings.
+        struct Seconds(f64);
+
+        impl<'de> Deserialize<'de> for Seconds {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Visitor;
+
+                impl de::Visitor<'_> for Visitor {
+                    type Value = f64;
+
+                    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                        f.write_str("an epoch timestamp in seconds")
+                    }
+
+                    fn visit_f64<E: de::Error>(self, v: f64) -> Result<f64, E> {
+                        Ok(v)
+                    }
+
+                    fn visit_i64<E: de::Error>(self, v: i64) -> Result<f64, E> {
+                        Ok(v as f64)
+                    }
+
+                    fn visit_u64<E: de::Error>(self, v: u64) -> Result<f64, E> {
+                        Ok(v as f64)
+                    }
+
+                    fn visit_i128<E: de::Error>(self, v: i128) -> Result<f64, E> {
+                        Ok(v as f64)
+                    }
+
+                    fn visit_u128<E: de::Error>(self, v: u128) -> Result<f64, E> {
+                        Ok(v as f64)
+                    }
+                }
+
+                deserializer.deserialize_any(Visitor).map(Seconds)
+            }
+        }
+    }
+}
+
 pub(crate) struct TagAccess<D> {
     parent: Option<D>,
     state: usize,
